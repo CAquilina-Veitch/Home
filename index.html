@@ -229,6 +229,22 @@
       color: #8b949e;
     }
 
+    .card-categories {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-bottom: 0.75rem;
+    }
+
+    .category-tag {
+      background: linear-gradient(135deg, #238636, #2ea043);
+      color: white;
+      padding: 0.2rem 0.6rem;
+      border-radius: 12px;
+      font-size: 0.7rem;
+      font-weight: 500;
+    }
+
     @media (max-width: 600px) {
       body { padding: 1rem; }
       h1 { font-size: 1.75rem; }
@@ -264,28 +280,103 @@
   </div>
 
   <script>
-    // ⚠️ CHANGE THIS TO YOUR GITHUB USERNAME
+    // ⚠️ CONFIGURATION - CHANGE THESE
     const GITHUB_USERNAME = 'CAquilina-Veitch';
-    
+
+    // Google Sheet URL - Follow these steps:
+    // 1. Create a Google Sheet with columns: repo_name | category
+    // 2. Go to File → Share → Publish to web
+    // 3. Select "Comma-separated values (.csv)" and click Publish
+    // 4. Copy the URL and paste it below
+    const GOOGLE_SHEET_CSV_URL = ''; // Paste your published CSV URL here
+
     let allRepos = [];
+    let repoCategories = {}; // { repoName: ['category1', 'category2'] }
+    let allCategories = new Set();
     let currentFilter = 'all';
 
     async function fetchRepos() {
       const repos = [];
       let page = 1;
-      
+
       while (true) {
         const response = await fetch(
           `https://api.github.com/users/${GITHUB_USERNAME}/repos?per_page=100&page=${page}&sort=updated`
         );
         const data = await response.json();
-        
+
         if (data.length === 0) break;
         repos.push(...data);
         page++;
       }
-      
+
       return repos;
+    }
+
+    async function fetchCategories() {
+      if (!GOOGLE_SHEET_CSV_URL) return;
+
+      try {
+        const response = await fetch(GOOGLE_SHEET_CSV_URL);
+        const csv = await response.text();
+
+        // Parse CSV (skip header row)
+        const lines = csv.trim().split('\n').slice(1);
+
+        for (const line of lines) {
+          // Handle CSV parsing (accounts for commas in quoted strings)
+          const match = line.match(/^"?([^",]+)"?,\s*"?([^"]+)"?$/);
+          if (match) {
+            const [, repoName, category] = match;
+            const cleanRepo = repoName.trim().toLowerCase();
+            const cleanCategory = category.trim();
+
+            if (cleanRepo && cleanCategory) {
+              if (!repoCategories[cleanRepo]) {
+                repoCategories[cleanRepo] = [];
+              }
+              if (!repoCategories[cleanRepo].includes(cleanCategory)) {
+                repoCategories[cleanRepo].push(cleanCategory);
+              }
+              allCategories.add(cleanCategory);
+            }
+          }
+        }
+
+        renderCategoryFilters();
+      } catch (err) {
+        console.warn('Could not load categories from Google Sheet:', err);
+      }
+    }
+
+    function renderCategoryFilters() {
+      const filtersDiv = document.querySelector('.filters');
+
+      // Build filter buttons HTML
+      let html = `
+        <button class="filter-btn active" data-filter="all">All</button>
+        <button class="filter-btn" data-filter="pages">📄 Has Pages</button>
+        <button class="filter-btn" data-filter="recent">🕐 Recent</button>
+        <button class="filter-btn" data-filter="uncategorized">❓ Uncategorized</button>
+      `;
+
+      // Add category buttons sorted alphabetically
+      const sortedCategories = [...allCategories].sort();
+      for (const category of sortedCategories) {
+        html += `<button class="filter-btn" data-filter="category:${category}">🏷️ ${category}</button>`;
+      }
+
+      filtersDiv.innerHTML = html;
+
+      // Re-attach event listeners
+      document.querySelectorAll('.filter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          currentFilter = btn.dataset.filter;
+          filterRepos();
+        });
+      });
     }
 
     function getPagesUrl(repo) {
@@ -338,7 +429,7 @@
 
     function renderRepos(repos) {
       const grid = document.getElementById('projects');
-      
+
       if (repos.length === 0) {
         grid.innerHTML = '<div class="no-results">No projects found</div>';
         return;
@@ -347,7 +438,13 @@
       grid.innerHTML = repos.map(repo => {
         const pagesUrl = getPagesUrl(repo);
         const langColor = getLanguageColor(repo.language);
-        
+        const categories = repoCategories[repo.name.toLowerCase()] || [];
+
+        // Build category tags HTML
+        const categoryTags = categories.map(cat =>
+          `<span class="category-tag">🏷️ ${cat}</span>`
+        ).join('');
+
         return `
           <div class="card">
             <div class="card-header">
@@ -355,6 +452,7 @@
               <h2>${repo.name}</h2>
               ${pagesUrl ? '<span class="badge">PAGES</span>' : ''}
             </div>
+            ${categoryTags ? `<div class="card-categories">${categoryTags}</div>` : ''}
             <p class="card-description">${repo.description || 'No description'}</p>
             <div class="card-meta">
               ${repo.language ? `<span><span style="color: ${langColor}">●</span> ${repo.language}</span>` : ''}
@@ -373,13 +471,22 @@
 
     function filterRepos() {
       const searchTerm = document.getElementById('search').value.toLowerCase();
-      
+
       let filtered = allRepos.filter(repo => {
         const matchesSearch = repo.name.toLowerCase().includes(searchTerm) ||
           (repo.description && repo.description.toLowerCase().includes(searchTerm));
-        
+
         if (!matchesSearch) return false;
-        
+
+        const repoName = repo.name.toLowerCase();
+        const categories = repoCategories[repoName] || [];
+
+        // Handle category filter
+        if (currentFilter.startsWith('category:')) {
+          const filterCategory = currentFilter.replace('category:', '');
+          return categories.includes(filterCategory);
+        }
+
         switch (currentFilter) {
           case 'pages':
             return repo.has_pages;
@@ -387,6 +494,8 @@
             const thirtyDaysAgo = new Date();
             thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
             return new Date(repo.updated_at) > thirtyDaysAgo;
+          case 'uncategorized':
+            return categories.length === 0;
           default:
             return true;
         }
@@ -415,13 +524,23 @@
     });
 
     // Initialize
-    fetchRepos().then(repos => {
-      allRepos = repos;
-      filterRepos();
-    }).catch(err => {
-      document.getElementById('projects').innerHTML = 
-        `<div class="no-results">Error loading repos: ${err.message}</div>`;
-    });
+    async function init() {
+      try {
+        // Fetch repos and categories in parallel
+        const [repos] = await Promise.all([
+          fetchRepos(),
+          fetchCategories()
+        ]);
+
+        allRepos = repos;
+        filterRepos();
+      } catch (err) {
+        document.getElementById('projects').innerHTML =
+          `<div class="no-results">Error loading repos: ${err.message}</div>`;
+      }
+    }
+
+    init();
   </script>
 </body>
 </html>
